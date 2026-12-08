@@ -36,18 +36,24 @@ interface SourceMapSegmentObject {
 class Link {
 	readonly mappings: readonly SourceMapSegment[][];
 	readonly names: readonly string[];
+	readonly rangeMappings: readonly number[][] | undefined;
 	readonly sources: (Source | Link | null)[];
 
 	constructor(
-		map: { mappings: readonly SourceMapSegment[][]; names: readonly string[] },
+		map: {
+			mappings: readonly SourceMapSegment[][];
+			names: readonly string[];
+			rangeMappings?: readonly number[][] | undefined;
+		},
 		sources: (Source | Link | null)[]
 	) {
 		this.sources = sources;
 		this.names = map.names;
 		this.mappings = map.mappings;
+		this.rangeMappings = map.rangeMappings;
 	}
 
-	traceMappings() {
+	traceMappings(withRangeMappings: boolean) {
 		const sources: string[] = [];
 		const sourceIndexMap = new Map<string, number>();
 		const sourcesContent: (string | null)[] = [];
@@ -55,14 +61,33 @@ class Link {
 		const nameIndexMap = new Map<string, number>();
 
 		const mappings = [];
+		const rangeMappings: number[][] | undefined = withRangeMappings ? [] : undefined;
+		let isLastTracedSegmentRange = false;
 
-		for (const line of this.mappings) {
+		for (const [lineIndex, line] of this.mappings.entries()) {
 			const tracedLine: SourceMapSegment[] = [];
+			const rangeIndices = this.rangeMappings?.[lineIndex];
+			const tracedRangeLine: number[] = [];
 
-			for (const segment of line) {
-				if (segment.length === 1) continue;
+			// A range runs until the next segment, so it is ended explicitly where a
+			// segment cannot be traced.
+			const skipSegment = (generatedColumn: number) => {
+				if (isLastTracedSegmentRange) {
+					tracedLine.push([generatedColumn]);
+					isLastTracedSegmentRange = false;
+				}
+			};
+
+			for (const [segmentIndex, segment] of line.entries()) {
+				if (segment.length === 1) {
+					skipSegment(segment[0]);
+					continue;
+				}
 				const source = this.sources[segment[1]];
-				if (!source) continue;
+				if (!source) {
+					skipSegment(segment[0]);
+					continue;
+				}
 
 				const traced = source.traceSegment(
 					segment[2],
@@ -103,13 +128,18 @@ class Link {
 					}
 
 					tracedLine.push(tracedSegment);
+					isLastTracedSegmentRange = !!rangeMappings && !!rangeIndices?.includes(segmentIndex);
+					if (isLastTracedSegmentRange) tracedRangeLine.push(tracedLine.length - 1);
+				} else {
+					skipSegment(segment[0]);
 				}
 			}
 
 			mappings.push(tracedLine);
+			rangeMappings?.push(tracedRangeLine);
 		}
 
-		return { mappings, names, sources, sourcesContent };
+		return { mappings, names, rangeMappings, sources, sourcesContent };
 	}
 
 	traceSegment(line: number, column: number, name: string): SourceMapSegmentObject | null {
@@ -159,7 +189,7 @@ class Link {
 function getLinkMap(log: LogHandler) {
 	return function linkMap(source: Source | Link, map: DecodedSourceMapOrMissing): Link {
 		if (!map.missing) {
-			return new Link(map, [source]);
+			return new Link({ mappings: map.mappings, names: map.names }, [source]);
 		}
 
 		log(LOGLEVEL_WARN, logSourcemapBroken(map.plugin));
@@ -195,7 +225,10 @@ function getCollapsedSourcemap(
 				? null
 				: new Source(resolve(directory, sourceRoot, source), sourcesContent[index])
 		);
-		source = new Link(originalSourcemap, baseSources);
+		source = new Link(
+			{ mappings: originalSourcemap.mappings, names: originalSourcemap.names },
+			baseSources
+		);
 	} else {
 		source = new Source(id, originalCode);
 	}
@@ -208,6 +241,7 @@ export function collapseSourcemaps(
 	modules: readonly Module[],
 	bundleSourcemapChain: readonly DecodedSourceMapOrMissing[],
 	excludeContent: boolean | undefined,
+	withRangeMappings: boolean,
 	log: LogHandler
 ): SourceMap {
 	const linkMap = getLinkMap(log);
@@ -225,7 +259,8 @@ export function collapseSourcemaps(
 
 	const link = new Link(map, moduleSources);
 	const source = bundleSourcemapChain.reduce(linkMap, link);
-	let { sources, sourcesContent, names, mappings } = source.traceMappings();
+	let { sources, sourcesContent, names, mappings, rangeMappings } =
+		source.traceMappings(withRangeMappings);
 
 	if (file) {
 		const directory = dirname(file);
@@ -241,6 +276,7 @@ export function collapseSourcemaps(
 		file,
 		mappings,
 		names,
+		rangeMappings,
 		sources,
 		sourcesContent: excludeContent ? undefined : sourcesContent
 	});
@@ -267,7 +303,7 @@ export function collapseSourcemap(
 		sourcemapChain,
 		getLinkMap(log)
 	) as Link;
-	const map = source.traceMappings();
+	const map = source.traceMappings(false);
 	return decodedSourcemap({ version: 3, ...map });
 }
 

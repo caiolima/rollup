@@ -149,7 +149,8 @@ async function transformChunk(
 		sourcemapExcludeSources,
 		sourcemapFile,
 		sourcemapPathTransform,
-		sourcemapIgnoreList
+		sourcemapIgnoreList,
+		sourcemapRangeMappings
 	} = options;
 	if (!compact && code[code.length - 1] !== '\n') code += '\n';
 
@@ -162,13 +163,19 @@ async function transformChunk(
 		else if (dir) resultingFile = resolve(dir, fileName);
 		else resultingFile = resolve(fileName);
 
-		const decodedMap = magicString.generateDecodedMap({});
+		const decodedMap = magicString.generateDecodedMap({
+			hires:
+				sourcemapRangeMappings &&
+				!hasPluginSourcemaps(usedModules, sourcemapChain) &&
+				'experimental-range'
+		});
 		map = collapseSourcemaps(
 			resultingFile,
 			decodedMap,
 			usedModules,
 			sourcemapChain,
 			sourcemapExcludeSources,
+			sourcemapRangeMappings,
 			log
 		);
 		for (let sourcesIndex = 0; sourcesIndex < map.sources.length; ++sourcesIndex) {
@@ -530,4 +537,20 @@ function calculateDebugIdAndGetComment(code: string, map: SourceMap & { debugId?
 	map.debugId = debugId;
 
 	return '//# debugId=' + debugId + '\n';
+}
+
+// Range mappings only hold where the chunk maps straight to original code;
+// without them, a range-mode map is too coarse to trace through other maps.
+function hasPluginSourcemaps(
+	modules: readonly Module[],
+	chunkSourcemapChain: readonly DecodedSourceMapOrMissing[]
+): boolean {
+	return (
+		chunkSourcemapChain.length > 0 ||
+		modules.some(
+			module =>
+				!module.excludeFromSourcemap &&
+				(module.originalSourcemap !== null || module.sourcemapChain.length > 0)
+		)
+	);
 }
