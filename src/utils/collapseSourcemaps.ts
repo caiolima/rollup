@@ -487,7 +487,7 @@ function isSamePosition(a: Position, b: Position): boolean {
 function getLinkMap(log: LogHandler) {
 	return function linkMap(source: Source | Link, map: DecodedSourceMapOrMissing): Link {
 		if (!map.missing) {
-			return new Link({ mappings: map.mappings, names: map.names }, [source]);
+			return new Link(map, [source]);
 		}
 
 		log(LOGLEVEL_WARN, logSourcemapBroken(map.plugin));
@@ -523,10 +523,7 @@ function getCollapsedSourcemap(
 				? null
 				: new Source(resolve(directory, sourceRoot, source), sourcesContent[index])
 		);
-		source = new Link(
-			{ mappings: originalSourcemap.mappings, names: originalSourcemap.names },
-			baseSources
-		);
+		source = new Link(originalSourcemap, baseSources);
 	} else {
 		source = new Source(id, originalCode);
 	}
@@ -601,7 +598,7 @@ export function collapseSourcemap(
 		sourcemapChain,
 		getLinkMap(log)
 	) as Link;
-	const map = source.traceMappings(false);
+	const map = source.traceMappings(source.rangeMappings !== undefined);
 	return decodedSourcemap({ version: 3, ...map });
 }
 
